@@ -323,8 +323,9 @@ if(BUILD_INTERROGATE)
   ExternalProject_Add(
     panda3d-interrogate
 
+    # A commit, not the branch, so a rebuild of any panda3d commit reproduces its packages.
     GIT_REPOSITORY https://github.com/Maxwell175/interrogate.git
-    GIT_TAG csharp
+    GIT_TAG ddf858d61c06680babf7e0bb4840fe69586f655a
 
     PREFIX ${_interrogate_dir}
     CMAKE_ARGS ${_interrogate_cmake_args}
