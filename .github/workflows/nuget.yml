@@ -435,11 +435,14 @@ jobs:
       # Assemble per-RID native directories
       - name: Assemble runtimes directories
         run: |
+          set -euo pipefail
           for rid in linux-x64 win-x64 osx-x64 osx-arm64; do
             mkdir -p "runtimes/$rid/native"
             for link in shared static; do
               src="artifacts/panda3d-native-${rid}-${link}"
-              [ -d "$src" ] && cp "$src"/* "runtimes/$rid/native/" 2>/dev/null || true
+              test -d "$src"
+              compgen -G "$src/*" >/dev/null
+              cp "$src"/* "runtimes/$rid/native/"
             done
           done
           echo "=== runtimes layout ==="
@@ -447,11 +450,17 @@ jobs:
 
       - name: Resolve version
         id: ver
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version }}
         run: |
-          V="${{ inputs.version }}"
+          V="${VERSION_OVERRIDE}"
           if [ -z "$V" ]; then
-            COMMITS=$(git rev-list --count v1.10.0..HEAD)
-            V="1.11.0-preview.${COMMITS}"
+            if [ "$GITHUB_REF" = "refs/heads/digital/datascape" ]; then
+              V="1.11.0-preview.999999.datascape.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+            else
+              COMMITS=$(git rev-list --count v1.10.0..HEAD)
+              V="1.11.0-preview.${COMMITS}"
+            fi
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
@@ -466,6 +475,8 @@ jobs:
               -c Release \
               -p:Rid="$rid" \
               -p:Version="$VERSION" \
+              -p:RepositoryUrl="${{ github.server_url }}/${{ github.repository }}" \
+              -p:RepositoryType=git \
               -p:NativeDir="$nativedir" \
               -o nupkg/
           done
@@ -505,6 +516,8 @@ jobs:
           dotnet pack csharp/Panda3D.Interop.Package.csproj \
             -c Release \
             -p:Version="$VERSION" \
+            -p:RepositoryUrl="${{ github.server_url }}/${{ github.repository }}" \
+            -p:RepositoryType=git \
             -p:DebugInteropDll="${{ github.workspace }}/interop-debug/Panda3D.Interop.dll" \
             -p:ReleaseInteropDll="${{ github.workspace }}/interop-release/Panda3D.Interop.dll" \
             -p:InterrogateCoreVersion="$IGATE_VER_RANGE" \
@@ -518,12 +531,14 @@ jobs:
       # package, host-selected at build time by the shipped targets).
       - name: Assemble tools directories
         run: |
+          set -euo pipefail
           for rid in linux-x64 win-x64 osx-x64 osx-arm64; do
             src="artifacts/panda3d-tools-${rid}"
-            [ -d "$src" ] || continue
+            test -d "$src"
+            compgen -G "$src/*" >/dev/null
             mkdir -p "tools/$rid"
-            cp "$src"/* "tools/$rid/" 2>/dev/null || true
-            chmod +x "tools/$rid/"* 2>/dev/null || true
+            cp "$src"/* "tools/$rid/"
+            chmod +x "tools/$rid/"*
           done
           echo "=== tools layout ===" && find tools -type f | sort | sed -n '1,60p'
           echo "=== per-rid counts ===" && for d in tools/*/; do echo "$d $(ls "$d" | wc -l) files"; done
@@ -539,6 +554,8 @@ jobs:
           dotnet pack csharp/Panda3D.Tools.csproj \
             -c Release \
             -p:Version="$VERSION" \
+            -p:RepositoryUrl="${{ github.server_url }}/${{ github.repository }}" \
+            -p:RepositoryType=git \
             -p:ToolsDir="${{ github.workspace }}/tools" \
             -p:TasksDll="${{ github.workspace }}/csharp/Panda3D.Tools.Tasks/bin/Release/netstandard2.0/Panda3D.Tools.Tasks.dll" \
             -o nupkg/
@@ -546,7 +563,110 @@ jobs:
       - name: List tools package contents
         run: unzip -l nupkg/Panda3D.Tools.*.nupkg | sort | sed -n '1,80p'
 
+      - name: Verify package contents
+        run: |
+          set -euo pipefail
+          version="${{ steps.ver.outputs.version }}"
+          for package in nupkg/*.nupkg; do
+            unzip -tqq "$package"
+          done
+          require_entry() {
+            unzip -Z1 "$1" | grep -Fx "$2" >/dev/null
+          }
+          interop="nupkg/Panda3D.Interop.${version}.nupkg"
+          tools="nupkg/Panda3D.Tools.${version}.nupkg"
+          for config in Debug Release; do
+            require_entry "$interop" "variants/$config/Panda3D.Interop.dll"
+          done
+          require_entry "$interop" "buildTransitive/net8.0/Panda3D.Interop.targets"
+          require_entry "$interop" "buildTransitive/net8.0/Panda3D.Interop.Prc.targets"
+          require_entry "$tools" "tasks/netstandard2.0/Panda3D.Tools.Tasks.dll"
+          require_entry "$tools" "buildTransitive/Panda3D.Tools.targets"
+          for rid in linux-x64 win-x64 osx-x64 osx-arm64; do
+            runtime="nupkg/Panda3D.Runtime.${rid}.${version}.nupkg"
+            require_entry "$runtime" "buildTransitive/net8.0/Panda3D.Runtime.${rid}.targets"
+            case "$rid" in
+              win-x64) shared=panda.dll; static=libpanda.lib; tool=multify.exe ;;
+              linux-x64) shared=libpanda.so; static=libpanda.a; tool=multify ;;
+              *) shared=libpanda.dylib; static=libpanda.a; tool=multify ;;
+            esac
+            require_entry "$runtime" "runtimes/$rid/native/$shared"
+            require_entry "$runtime" "runtimes/$rid/native/$static"
+            require_entry "$tools" "tools/$rid/$tool"
+          done
+
+      - name: Test package consumption
+        env:
+          PANDA_PACKAGE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          consumer="$(mktemp -d "$RUNNER_TEMP/panda-nuget-consumer.XXXXXXXX")"
+          cat > "$consumer/NuGet.Config" <<EOF
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="local" value="$GITHUB_WORKSPACE/nupkg" />
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+            </packageSources>
+          </configuration>
+          EOF
+          cat > "$consumer/Consumer.csproj" <<'EOF'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <TargetFramework>net8.0</TargetFramework>
+              <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="Panda3D.Interop" Version="$(PandaPackageVersion)" />
+              <PackageReference Include="Panda3D.Runtime.linux-x64" Version="$(PandaPackageVersion)" />
+              <PackageReference Include="Panda3D.Tools" Version="$(PandaPackageVersion)" />
+            </ItemGroup>
+            <Target Name="VerifyTools" AfterTargets="Build">
+              <Error Condition="'$(Panda3DToolsAvailable)' != 'true'" Text="Panda3D tools were not imported." />
+              <Error Condition="!Exists('$(Panda3DMultify)')" Text="Panda3D multify tool is missing." />
+            </Target>
+          </Project>
+          EOF
+          cat > "$consumer/Consumer.cs" <<'EOF'
+          using Panda3D.Core;
+          public sealed class Consumer { public NodePath Path { get; set; } }
+          EOF
+          dotnet build "$consumer/Consumer.csproj" -c Debug \
+            --configfile "$consumer/NuGet.Config" -p:PandaPackageVersion="$PANDA_PACKAGE_VERSION"
+          dotnet build "$consumer/Consumer.csproj" -c Release \
+            --no-restore -p:PandaPackageVersion="$PANDA_PACKAGE_VERSION"
+
       - uses: actions/upload-artifact@v4
         with:
           name: nuget-packages
           path: nupkg/*.nupkg
+          if-no-files-found: error
+
+  publish-nuget:
+    name: Publish NuGet Packages
+    if: github.ref == 'refs/heads/digital/datascape' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: pack-nuget
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: nuget-packages
+          path: nupkg
+      - name: Publish to GitHub Packages
+        env:
+          NUGET_API_KEY: ${{ secrets.GITHUB_TOKEN }}
+          NuGetPackageSourceCredentials_github: Username=${{ github.actor }};Password=${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          config="$RUNNER_TEMP/panda3d-nuget.config"
+          trap 'rm -f -- "$config"' EXIT
+          printf '%s\n' '<configuration><packageSources><clear /></packageSources></configuration>' > "$config"
+          dotnet nuget add source "https://nuget.pkg.github.com/${GITHUB_REPOSITORY_OWNER}/index.json" \
+            --name github --configfile "$config"
+          dotnet nuget push "nupkg/*.nupkg" --source github --api-key "$NUGET_API_KEY" --configfile "$config"
