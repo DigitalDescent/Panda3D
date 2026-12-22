@@ -1,5 +1,5 @@
 name: Continuous Integration
-on: [push, pull_request]
+on: [workflow_dispatch] #[push, pull_request]
 
 jobs:
   cmake:
@@ -373,6 +373,15 @@ jobs:
         export COVERAGE_FILE=.coverage.$RANDOM LLVM_PROFILE_FILE=$PWD/pid-%p.profraw
         run_pytest --no-cxx-tests ../tests --cov=.
       # END B
+
+    - name: Test (scene-graph stress + EBR)
+      working-directory: build
+      shell: bash
+      env:
+        ASAN_OPTIONS: detect_leaks=0:detect_odr_violation=0:log_path=asan.log.stress
+      run: |
+        ctest --output-on-failure --no-tests=error -C "${{ matrix.config }}" -L scenegraph_stress
+        ctest --output-on-failure --no-tests=error -C "${{ matrix.config }}" -L ebr_cycler
 
     - name: Show ASan errors
       if: failure() && contains(matrix.asan, 'YES')

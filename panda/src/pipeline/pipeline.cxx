@@ -13,6 +13,8 @@
 
 #include "pipeline.h"
 #include "pipelineCyclerTrueImpl.h"
+#include "epochManager.h"
+#include "epochHolder.h"
 #include "configVariableInt.h"
 #include "config_pipeline.h"
 
@@ -91,7 +93,10 @@ cycle() {
       << "Beginning the pipeline cycle\n";
   }
 
-  pvector< PT(CycleData) > saved_cdatas;
+  // Bump the global EBR epoch so snapshots retired this cycle become
+  // reclaimable once every active thread has observed the new epoch.
+  EpochManager::try_advance_epoch();
+
   {
     ReMutexHolder cycle_holder(_cycle_lock);
     unsigned int prev_seq, next_seq;
@@ -122,9 +127,10 @@ cycle() {
       prev_dirty.make_head();
       prev_dirty.take_list(_dirty);
 
-      saved_cdatas.reserve(_num_dirty_cyclers);
       _num_dirty_cyclers = 0;
     }
+
+    EpochHolder epoch;
 
     // This is duplicated for different number of stages, as an optimization.
     switch (_num_stages) {
@@ -154,7 +160,7 @@ cycle() {
           // We save the result of cycle(), so that we can defer the side-
           // effects that might occur when CycleDatas destruct, at least until
           // the end of this loop.
-          saved_cdatas.push_back(cycler->cycle_2());
+          cycler->cycle_2();
 
           // cycle_2() won't leave a cycler dirty.  Add it to the clean list.
           nassertd(!cycler->is_dirty()) break;
@@ -191,7 +197,7 @@ cycle() {
           MutexHolder holder(_lock);
           cycler->remove_from_list();
 
-          saved_cdatas.push_back(cycler->cycle_3());
+          cycler->cycle_3();
 
           if (cycler->is_dirty()) {
             // The cycler is still dirty.  Add it back to the dirty list.
@@ -235,7 +241,7 @@ cycle() {
           MutexHolder holder(_lock);
           cycler->remove_from_list();
 
-          saved_cdatas.push_back(cycler->cycle());
+          cycler->cycle();
 
           if (cycler->is_dirty()) {
             // The cycler is still dirty.  Add it back to the dirty list.
@@ -262,11 +268,10 @@ cycle() {
     _cycling = false;
   }
 
-  // And now it's safe to let the CycleData pointers in saved_cdatas destruct,
-  // which may cause cascading deletes, and which will in turn cause
-  // PipelineCyclers to remove themselves from (or add themselves to) the
-  // _dirty list.
-  saved_cdatas.clear();
+  // Fully drain the reclaimable EBR backlog once per cycle so the retire queue
+  // stays bounded.  render_frame() calls this inside its own critical section,
+  // so only a bounded part runs here; see reclaim_when_quiescent().
+  EpochManager::reclaim_when_quiescent(Thread::get_current_thread()->epoch_participant());
 
   if (pipeline_cat.is_debug()) {
     pipeline_cat.debug()

@@ -38,6 +38,7 @@ add_subdirectory(src/linmath)
 add_subdirectory(src/mathutil)
 add_subdirectory(src/movies)
 add_subdirectory(src/nativenet)
+add_subdirectory(src/navigation)
 add_subdirectory(src/net)
 add_subdirectory(src/pandabase)
 add_subdirectory(src/parametrics)
@@ -104,6 +105,37 @@ endif()
 
 if(HAVE_FREETYPE)
   list(APPEND CORE_MODULE_COMPONENTS p3pnmtext)
+endif()
+
+if(INTERROGATE_CSHARP_INTERFACE)
+  add_csharp_module(panda3d.core ${CORE_MODULE_COMPONENTS} LINK panda)
+
+  if(HAVE_BULLET)
+    add_csharp_module(panda3d.bullet p3bullet IMPORT panda3d.core)
+  endif()
+
+  if(HAVE_EGG)
+    add_csharp_module(panda3d.egg p3egg p3egg2pg LINK pandaegg IMPORT panda3d.core)
+  endif()
+
+  add_csharp_module(panda3d.fx pandafx IMPORT panda3d.core)
+  add_csharp_module(panda3d.physics p3physics p3particlesystem LINK pandaphysics IMPORT panda3d.core)
+
+  if(HAVE_RECAST AND HAVE_DETOUR)
+    add_csharp_module(panda3d.navigation p3navigation IMPORT panda3d.core)
+  endif()
+
+  if(HAVE_ODE)
+    add_csharp_module(panda3d.ode p3ode IMPORT panda3d.core)
+  endif()
+
+  if(HAVE_OPENCV OR HAVE_ARTOOLKIT)
+    add_csharp_module(panda3d.vision p3vision IMPORT panda3d.core)
+  endif()
+
+  if(HAVE_VRPN)
+    add_csharp_module(panda3d.vrpn p3vrpn IMPORT panda3d.core)
+  endif()
 endif()
 
 if(INTERROGATE_PYTHON_INTERFACE)
@@ -211,6 +243,12 @@ build_apps = direct.dist.commands:finalize_distribution_options
     set_target_properties(panda3d.vrpn PROPERTIES CXX_EXCEPTIONS ON)
 
     export_targets(VRPNPython NAMESPACE "Panda3D::Python::" COMPONENT VRPNDevel)
+  endif()
+
+  if(HAVE_RECAST AND HAVE_DETOUR)
+    add_python_module(panda3d.navigation p3navigation IMPORT panda3d.core COMPONENT NavigationPython)
+
+    export_targets(NavigationPython NAMESPACE "Panda3D::Python::" COMPONENT NavigationDevel)
   endif()
 
   export_targets(Python NAMESPACE "Panda3D::Python::" COMPONENT CoreDevel)

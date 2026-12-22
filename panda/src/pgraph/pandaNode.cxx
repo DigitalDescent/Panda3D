@@ -114,7 +114,7 @@ PandaNode::
 #endif  // NDEBUG
   */
 
-  remove_all_children();
+  do_remove_all_children(Thread::get_current_thread());
 }
 
 /**
@@ -782,6 +782,25 @@ remove_stashed(int child_index, Thread *current_thread) {
  */
 void PandaNode::
 remove_all_children(Thread *current_thread) {
+  do_remove_all_children(current_thread);
+
+  // Notify self's parents that our subtree (and thus our composed bound)
+  // has changed, and observers that our child list has changed.  Skipped
+  // by ~PandaNode -- see the destructor for why that path can't safely
+  // walk back up the parent chain.
+  force_bounds_stale();
+  children_changed();
+  mark_bam_modified();
+}
+
+/**
+ * Iterates every current and upstream pipeline stage and severs every
+ * down/up connection on it.  Shared body of remove_all_children (which
+ * additionally fires off the parent / observer notifications afterwards)
+ * and PandaNode::~PandaNode (which must NOT, see the comment there).
+ */
+void PandaNode::
+do_remove_all_children(Thread *current_thread) {
   // We have to do this for each upstream pipeline stage.
   OPEN_ITERATE_CURRENT_AND_UPSTREAM(_cycler, current_thread) {
     CDStageWriter cdata(_cycler, pipeline_stage, current_thread);
@@ -820,10 +839,6 @@ remove_all_children(Thread *current_thread) {
     stashed.clear();
   }
   CLOSE_ITERATE_CURRENT_AND_UPSTREAM(_cycler);
-
-  force_bounds_stale();
-  children_changed();
-  mark_bam_modified();
 }
 
 /**
@@ -1822,14 +1837,19 @@ set_bounds_type(BoundingVolume::BoundsType bounds_type) {
   OPEN_ITERATE_CURRENT_AND_UPSTREAM(_cycler, current_thread) {
     CDStageWriter cdata(_cycler, pipeline_stage, current_thread);
     cdata->_bounds_type = bounds_type;
-    mark_bounds_stale(pipeline_stage, current_thread);
-
-    // GeomNodes, CollisionNodes, and PGItems all have an internal bounds that
-    // may need to be updated when the bounds_type changes.
-    mark_internal_bounds_stale(pipeline_stage, current_thread);
-    mark_bam_modified();
   }
   CLOSE_ITERATE_CURRENT_AND_UPSTREAM(_cycler);
+
+  // Marked once this node's lock is released, as the other setters do: a mark
+  // takes each parent's lock, and a parent's lock is held while it takes a
+  // child's (when a child is removed or reparented), so marking with this
+  // node's lock held can deadlock against that.
+  mark_bounds_stale(current_thread);
+
+  // GeomNodes, CollisionNodes, and PGItems all have an internal bounds that
+  // may need to be updated when the bounds_type changes.
+  mark_internal_bounds_stale(current_thread);
+  mark_bam_modified();
 }
 
 /**
@@ -1861,10 +1881,12 @@ set_bounds(const BoundingVolume *volume) {
     } else {
       cdata->_user_bounds = volume->make_copy();
     }
-    mark_bounds_stale(pipeline_stage, current_thread);
-    mark_bam_modified();
   }
   CLOSE_ITERATE_CURRENT_AND_UPSTREAM(_cycler);
+
+  // Once this node's lock is released; see set_bounds_type().
+  mark_bounds_stale(current_thread);
+  mark_bam_modified();
 }
 
 /**
@@ -2742,44 +2764,51 @@ detach_one_stage(NodePathComponent *child, int pipeline_stage,
   PT(PandaNode) child_node = child->get_node();
   PT(PandaNode) parent_node = child->get_next(pipeline_stage, current_thread)->get_node();
 
-  CDStageWriter cdata_parent(parent_node->_cycler, pipeline_stage, current_thread);
-  CDStageWriter cdata_child(child_node->_cycler, pipeline_stage, current_thread);
-  int parent_index = child_node->do_find_parent(parent_node, cdata_child);
-  if (parent_index >= 0) {
-    // Now look for the child and break the actual connection.
+  // Scope the writers so they're released before force_bounds_stale walks up
+  // the parent chain acquiring ancestor cyclers.  Holding parent.cycler +
+  // child.cycler across that upward walk inverts against a thread holding an
+  // ancestor's cycler and descending into us (as reparent_one_stage does),
+  // which can deadlock.
+  {
+    CDStageWriter cdata_parent(parent_node->_cycler, pipeline_stage, current_thread);
+    CDStageWriter cdata_child(child_node->_cycler, pipeline_stage, current_thread);
+    int parent_index = child_node->do_find_parent(parent_node, cdata_child);
+    if (parent_index >= 0) {
+      // Now look for the child and break the actual connection.
 
-    // First, look for and remove the parent node from the child's up list.
-    int num_erased = cdata_child->modify_up()->erase(UpConnection(parent_node));
-    nassertv(num_erased == 1);
+      // First, look for and remove the parent node from the child's up list.
+      int num_erased = cdata_child->modify_up()->erase(UpConnection(parent_node));
+      nassertv(num_erased == 1);
 
-    // Now, look for and remove the child node from the parent's down list.
-    // We also check in the stashed list, in case the child node has been
-    // stashed.
-    Down::iterator di;
-    bool found = false;
-    PT(Down) down = cdata_parent->modify_down();
-    for (di = down->begin(); di != down->end(); ++di) {
-      if ((*di).get_child() == child_node) {
-        down->erase(di);
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
-      PT(Down) stashed = cdata_parent->modify_stashed();
-      for (di = stashed->begin(); di != stashed->end(); ++di) {
+      // Now, look for and remove the child node from the parent's down list.
+      // We also check in the stashed list, in case the child node has been
+      // stashed.
+      Down::iterator di;
+      bool found = false;
+      PT(Down) down = cdata_parent->modify_down();
+      for (di = down->begin(); di != down->end(); ++di) {
         if ((*di).get_child() == child_node) {
-          stashed->erase(di);
+          down->erase(di);
           found = true;
           break;
         }
       }
+      if (!found) {
+        PT(Down) stashed = cdata_parent->modify_stashed();
+        for (di = stashed->begin(); di != stashed->end(); ++di) {
+          if ((*di).get_child() == child_node) {
+            stashed->erase(di);
+            found = true;
+            break;
+          }
+        }
+      }
+      nassertv(found);
     }
-    nassertv(found);
-  }
 
-  // Finally, break the NodePathComponent connection.
-  sever_connection(parent_node, child_node, pipeline_stage, current_thread);
+    // Finally, break the NodePathComponent connection.
+    sever_connection(parent_node, child_node, pipeline_stage, current_thread);
+  }
 
   parent_node->force_bounds_stale(pipeline_stage, current_thread);
   parent_node->children_changed();
@@ -3238,7 +3267,10 @@ update_cached(bool update_bounds, int pipeline_stage, PandaNode::CDLockedStageRe
   }
   Thread *current_thread = cdata.get_current_thread();
 
-  do {
+  // Recompute the cache in a single pass and commit it.  If another
+  // thread has already advanced the cache at least this far, we accept its
+  // result instead.
+  {
     // Grab the last_update counter.
     UpdateSeq last_update = cdata->_last_update;
     UpdateSeq next_update = cdata->_next_update;
@@ -3270,25 +3302,38 @@ update_cached(bool update_bounds, int pipeline_stage, PandaNode::CDLockedStageRe
       off_clip_planes = ClipPlaneAttrib::make();
     }
 
-    // Also get the list of the node's children.  When the cdataw destructs, it
-    // will also release the lock, since we've got all the data we need from the
-    // node.
-    PT(Down) down;
+    // READ-only snapshot of the children (get_down/CPT, not modify_down/PT, so
+    // no LS_locked_write).  Per-connection cache writes are deferred to the
+    // commit phase below, inside a briefly-scoped modify_down().
+    CPT(Down) down;
     {
       CDStageWriter cdataw(_cycler, pipeline_stage, cdata);
-      down = cdataw->modify_down();
+      down = cdataw->get_down();
     }
 
-    // Now that we've got all the data we need from the node, we can release
-    // the lock.
-    //_cycler.release_read_stage(pipeline_stage, cdata.take_pointer());
+    int num_children = (int)down->size();
 
-    int num_children = down->size();
+    // Per-connection values accumulated here, applied to the live _down at commit.
+    struct PendingConnection {
+      PandaNode *child;
+      CollideMask net_collide_mask;
+      CPT(GeometricBoundingVolume) external_bounds;
+      DrawMask net_draw_control_mask;
+      DrawMask net_draw_show_mask;
+      // The child's _next_update when its values were read.
+      UpdateSeq child_seq;
+    };
+    pvector<PendingConnection> pending_cache;
+    pending_cache.resize(num_children);
 
     // We need to keep references to the bounding volumes, since in a threaded
     // environment the pointers might go away while we're working (since we're
     // not holding a lock on our set of children right now).  But we also need
     // the regular pointers, to pass to BoundingVolume::around().
+    // Heap-backed, not alloca: the do/while above retries under concurrent
+    // mutation and alloca isn't freed until the function returns, so repeated
+    // allocas would overflow the stack; a pvector frees each iteration.
+    pvector<const BoundingVolume *> child_volumes_storage;
     const BoundingVolume **child_volumes = nullptr;
 #if defined(HAVE_THREADS) && !defined(SIMPLE_THREADS)
     pvector<CPT(BoundingVolume) > child_volumes_ref;
@@ -3301,7 +3346,8 @@ update_cached(bool update_bounds, int pipeline_stage, PandaNode::CDLockedStageRe
     CPT(BoundingVolume) internal_bounds = nullptr;
 
     if (update_bounds) {
-      child_volumes = (const BoundingVolume **)alloca(sizeof(BoundingVolume *) * (num_children + 1));
+      child_volumes_storage.resize(num_children + 1);
+      child_volumes = child_volumes_storage.data();
       internal_bounds = get_internal_bounds(pipeline_stage, current_thread);
 
       if (!internal_bounds->is_empty()) {
@@ -3317,8 +3363,10 @@ update_cached(bool update_bounds, int pipeline_stage, PandaNode::CDLockedStageRe
     int child_vertices = 0;
 
     for (int i = 0; i < num_children; ++i) {
-      DownConnection &connection = (*down)[i];
+      const DownConnection &connection = (*down)[i];
       PandaNode *child = connection.get_child();
+      PendingConnection &pending = pending_cache[i];
+      pending.child = child;
 
       const ClipPlaneAttrib *orig_cp = DCAST(ClipPlaneAttrib, off_clip_planes);
 
@@ -3334,7 +3382,7 @@ update_cached(bool update_bounds, int pipeline_stage, PandaNode::CDLockedStageRe
 
         CollideMask child_collide_mask = child_cdataw->_net_collide_mask;
         net_collide_mask |= child_collide_mask;
-        connection._net_collide_mask = child_collide_mask;
+        pending.net_collide_mask = child_collide_mask;
 
         if (drawmask_cat.is_debug()) {
           drawmask_cat.debug(false)
@@ -3416,17 +3464,18 @@ update_cached(bool update_bounds, int pipeline_stage, PandaNode::CDLockedStageRe
           }
           child_vertices += child_cdataw->_nested_vertices;
 
-          connection._external_bounds = child_cdataw->_external_bounds->as_geometric_bounding_volume();
+          pending.external_bounds = child_cdataw->_external_bounds->as_geometric_bounding_volume();
         }
 
-        connection._net_draw_control_mask = child_control_mask;
-        connection._net_draw_show_mask = child_show_mask;
+        pending.net_draw_control_mask = child_control_mask;
+        pending.net_draw_show_mask = child_show_mask;
+        pending.child_seq = child_cdataw->_next_update;
 
       } else {
         // Child is good.
         CollideMask child_collide_mask = child_cdata->_net_collide_mask;
         net_collide_mask |= child_collide_mask;
-        connection._net_collide_mask = child_collide_mask;
+        pending.net_collide_mask = child_collide_mask;
 
         // See comments in similar block above.
         if (drawmask_cat.is_debug()) {
@@ -3475,59 +3524,124 @@ update_cached(bool update_bounds, int pipeline_stage, PandaNode::CDLockedStageRe
           }
           child_vertices += child_cdata->_nested_vertices;
 
-          connection._external_bounds = child_cdata->_external_bounds->as_geometric_bounding_volume();
+          pending.external_bounds = child_cdata->_external_bounds->as_geometric_bounding_volume();
         }
 
-        connection._net_draw_control_mask = child_control_mask;
-        connection._net_draw_show_mask = child_show_mask;
+        pending.net_draw_control_mask = child_control_mask;
+        pending.net_draw_show_mask = child_show_mask;
+        pending.child_seq = child_cdata->_next_update;
       }
     }
 
     {
       // Now grab the write lock on this node.
       CDStageWriter cdataw(_cycler, pipeline_stage, current_thread);
-      if (last_update == cdataw->_last_update &&
-          next_update == cdataw->_next_update) {
-        // Great, no one has monkeyed with these while we were computing the
-        // cache.  Safe to store the computed values and return.
-        cdataw->_net_collide_mask = net_collide_mask;
+      bool current = (next_update == cdataw->_next_update);
 
-        if (renderable) {
-          // Any explicit draw control mask on this node trumps anything
-          // inherited from below, except a show-through.
-          DrawMask draw_control_mask = cdataw->_draw_control_mask;
-          DrawMask draw_show_mask = cdataw->_draw_show_mask;
-
-          DrawMask show_through_mask = net_draw_control_mask & net_draw_show_mask;
-
-          net_draw_control_mask |= draw_control_mask;
-          net_draw_show_mask = (net_draw_show_mask & ~draw_control_mask) | (draw_show_mask & draw_control_mask);
-
-          net_draw_show_mask |= show_through_mask;
-
-          // There are renderable nodes below, so the implicit draw bits are
-          // all on.
-          cdataw->_net_draw_control_mask = net_draw_control_mask;
-          cdataw->_net_draw_show_mask = net_draw_show_mask | ~net_draw_control_mask;
-          if (drawmask_cat.is_debug()) {
-            drawmask_cat.debug(false)
-              << "renderable, set mask " << cdataw->_net_draw_show_mask << "\n";
+      // A change to this node's own inputs after we read them advances
+      // _next_update even though the node is already stale (see
+      // mark_bounds_stale()), so "current" catches it.  A change further down
+      // can instead stop marking at a child that was itself stale, and that
+      // child's refresh then leaves it stale; calling this node fresh would
+      // hide the change from every later update, so it may only be called
+      // fresh if each child is still fresh at the version we read.
+      // mark_bounds_stale() takes this node's lock, which we hold, so a mark
+      // either lands before these checks or finds the node fresh after the
+      // commit and walks up from it.
+      bool children_unchanged = true;
+      if (current) {
+        for (const PendingConnection &p : pending_cache) {
+          CDStageReader child_cdata(p.child->_cycler, pipeline_stage, current_thread);
+          UpdateSeq child_last = update_bounds
+                               ? child_cdata->_last_bounds_update
+                               : child_cdata->_last_update;
+          if (child_cdata->_next_update != p.child_seq || child_last != p.child_seq) {
+            children_unchanged = false;
+            break;
           }
-        } else {
-          // There are no renderable nodes below, so the implicit draw bits
-          // are all off.  Also, we don't care about the draw mask on this
-          // particular node (since nothing below it is renderable anyway).
-          cdataw->_net_draw_control_mask = net_draw_control_mask;
-          cdataw->_net_draw_show_mask = net_draw_show_mask;
-          if (drawmask_cat.is_debug()) {
-            drawmask_cat.debug(false)
-              << "not renderable, set mask " << cdataw->_net_draw_show_mask << "\n";
+        }
+      }
+
+      bool clean = (last_update == cdataw->_last_update && current &&
+                    children_unchanged);
+      // Commit our snapshot as long as it still advances the cached version;
+      // otherwise another thread has already taken it at least this far, so we
+      // accept theirs (leaving any newer dirty state for a later frame).  If a
+      // child changed, the values are committed but the node is left stale.
+      //
+      // The masks and the bounds are stamped apart, and each is judged by its
+      // own stamp: another thread's refresh of the masks alone does not stand
+      // in for the bounds we were asked for, and our masks must not overwrite
+      // newer ones.
+      bool write_masks = clean || cdataw->_last_update < next_update;
+      bool write_bounds = update_bounds &&
+        (clean || cdataw->_last_bounds_update < next_update);
+      if (write_masks || write_bounds) {
+        // Apply the deferred per-connection cache writes via a briefly-scoped
+        // writable Down.
+        {
+          PT(Down) writable_down = cdataw->modify_down();
+          int n = (int)writable_down->size();
+          int apply_count = (n < num_children) ? n : num_children;
+          for (int i = 0; i < apply_count; ++i) {
+            DownConnection &c = (*writable_down)[i];
+            const PendingConnection &p = pending_cache[i];
+            // On a forced commit the live list may differ from our snapshot,
+            // so only apply to connections still referencing the same child.
+            if (c.get_child() != p.child) {
+              continue;
+            }
+            if (write_masks) {
+              c._net_collide_mask = p.net_collide_mask;
+              c._net_draw_control_mask = p.net_draw_control_mask;
+              c._net_draw_show_mask = p.net_draw_show_mask;
+            }
+            if (write_bounds) {
+              c._external_bounds = p.external_bounds;
+            }
           }
         }
 
-        cdataw->_off_clip_planes = off_clip_planes;
+        if (write_masks) {
+          cdataw->_net_collide_mask = net_collide_mask;
 
-        if (update_bounds) {
+          if (renderable) {
+            // Any explicit draw control mask on this node trumps anything
+            // inherited from below, except a show-through.
+            DrawMask draw_control_mask = cdataw->_draw_control_mask;
+            DrawMask draw_show_mask = cdataw->_draw_show_mask;
+
+            DrawMask show_through_mask = net_draw_control_mask & net_draw_show_mask;
+
+            net_draw_control_mask |= draw_control_mask;
+            net_draw_show_mask = (net_draw_show_mask & ~draw_control_mask) | (draw_show_mask & draw_control_mask);
+
+            net_draw_show_mask |= show_through_mask;
+
+            // There are renderable nodes below, so the implicit draw bits are
+            // all on.
+            cdataw->_net_draw_control_mask = net_draw_control_mask;
+            cdataw->_net_draw_show_mask = net_draw_show_mask | ~net_draw_control_mask;
+            if (drawmask_cat.is_debug()) {
+              drawmask_cat.debug(false)
+                << "renderable, set mask " << cdataw->_net_draw_show_mask << "\n";
+            }
+          } else {
+            // There are no renderable nodes below, so the implicit draw bits
+            // are all off.  Also, we don't care about the draw mask on this
+            // particular node (since nothing below it is renderable anyway).
+            cdataw->_net_draw_control_mask = net_draw_control_mask;
+            cdataw->_net_draw_show_mask = net_draw_show_mask;
+            if (drawmask_cat.is_debug()) {
+              drawmask_cat.debug(false)
+                << "not renderable, set mask " << cdataw->_net_draw_show_mask << "\n";
+            }
+          }
+
+          cdataw->_off_clip_planes = off_clip_planes;
+        }
+
+        if (write_bounds) {
           cdataw->_nested_vertices = cdataw->_internal_vertices + child_vertices;
 
           BoundingVolume::BoundsType btype = cdataw->_bounds_type;
@@ -3541,17 +3655,23 @@ update_cached(bool update_bounds, int pipeline_stage, PandaNode::CDLockedStageRe
 
           nassertr(cdataw->_external_bounds != nullptr, cdataw);
 
-          cdataw->_last_bounds_update = next_update;
+          if (children_unchanged) {
+            cdataw->_last_bounds_update = next_update;
+          }
         }
 
-        cdataw->_last_update = next_update;
+        if (write_masks && children_unchanged) {
+          cdataw->_last_update = next_update;
+        }
 
         if (drawmask_cat.is_debug()) {
           drawmask_cat.debug(false)
             << "} " << *this << "::update_cached();\n";
         }
 
-        nassertr(cdataw->_last_update == cdataw->_next_update, cdataw);
+        // A forced commit leaves the node dirty (it advanced past our version),
+        // so assert the fully-up-to-date post-condition only on the clean path.
+        nassertr(!clean || cdataw->_last_update == cdataw->_next_update, cdataw);
 
         // Even though implicit bounding volume is not (yet?) part of the bam
         // stream.
@@ -3559,25 +3679,9 @@ update_cached(bool update_bounds, int pipeline_stage, PandaNode::CDLockedStageRe
         return cdataw;
       }
 
-      if (cdataw->_last_update == cdataw->_next_update &&
-          (!update_bounds || cdataw->_last_bounds_update == cdataw->_next_update)) {
-        // Someone else has computed the cache for us.  OK.
-        return cdataw;
-      }
+      return cdataw;
     }
-
-    // We need to go around again.  Release the write lock, and grab the read
-    // lock back.
-    cdata = CDLockedStageReader(_cycler, pipeline_stage, current_thread);
-
-    if (cdata->_last_update == cdata->_next_update &&
-        (!update_bounds || cdata->_last_bounds_update == cdata->_next_update)) {
-      // Someone else has computed the cache for us while we were diddling
-      // with the locks.  OK.
-      return CDStageWriter(_cycler, pipeline_stage, cdata);
-    }
-
-  } while (true);
+  }
 }
 
 /**
@@ -4166,10 +4270,13 @@ check_cached(bool update_bounds) const {
 
     } else {
       // No, the cache is still stale.  We have to do the work of freshening
-      // it.
+      // it.  When another thread changes this node or something below it
+      // while we do, update_cached() still computes every value from what it
+      // read but leaves the node stale, so that the change is picked up by the
+      // next refresh; what it returns is still the right thing to traverse
+      // with now, so it is kept either way.
       PStatTimer timer(PandaNode::_update_bounds_pcollector);
       PandaNode::CDStageWriter cdataw = ((PandaNode *)_node)->update_cached(update_bounds, pipeline_stage, fresh_cdata);
-      nassertv(cdataw->_last_update == cdataw->_next_update);
       // As above, we save the new pointer, and then let the lock release
       // itself.
       if (_cdata != (const PandaNode::CData *)cdataw) {
@@ -4181,6 +4288,8 @@ check_cached(bool update_bounds) const {
     }
   }
 
-  nassertv(_cdata->_last_update == _cdata->_next_update);
-  nassertv(!update_bounds || _cdata->_last_bounds_update == _cdata->_next_update);
+  // The node may be stale again already (see above), but its values have
+  // been computed.
+  nassertv(_cdata != nullptr);
+  nassertv(!update_bounds || _cdata->_external_bounds != nullptr);
 }

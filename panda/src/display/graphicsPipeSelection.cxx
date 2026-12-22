@@ -22,6 +22,27 @@
 
 #include <algorithm>
 
+#ifdef LINK_ALL_STATIC
+// Declare renderer pipe-type functions with weak link stubs...
+#if defined(HAVE_DX9)
+extern "C" int get_pipe_type_pandadx9();
+#endif
+#if defined(HAVE_GL)
+#if defined(__GNUC__) || defined(__clang__)
+extern "C" __attribute__((weak)) int get_pipe_type_pandagl() { return 0; }
+#else
+extern "C" int get_pipe_type_pandagl();
+#endif
+#endif
+#if defined(HAVE_TINYDISPLAY)
+#if defined(__GNUC__) || defined(__clang__)
+extern "C" __attribute__((weak)) int get_pipe_type_p3tinydisplay() { return 0; }
+#else
+extern "C" int get_pipe_type_p3tinydisplay();
+#endif
+#endif
+#endif
+
 using std::string;
 
 GraphicsPipeSelection *GraphicsPipeSelection::_global_ptr = nullptr;
@@ -408,8 +429,27 @@ load_named_module(std::string_view name) {
     return (*mi).second._default_pipe_type;
   }
 
-  // We have not yet loaded this module.  Load it now.
+  void *dso_symbol = nullptr;
+  string symbol_name = std::string("get_pipe_type_").append(name);
   Filename dlname = Filename::dso_filename(std::string("lib").append(name).append(".so"));
+
+#ifdef LINK_ALL_STATIC
+#if defined(HAVE_DX9)
+  if (name == "pandadx9") {
+    dso_symbol = (void*)get_pipe_type_pandadx9;
+  }
+#endif
+#if defined(HAVE_GL)
+  if (name == "pandagl") {
+    dso_symbol = (void*)get_pipe_type_pandagl;
+  }
+#endif
+#if defined(HAVE_TINYDISPLAY)
+  if (name == "p3tinydisplay") {
+    dso_symbol = (void*)get_pipe_type_p3tinydisplay;
+  }
+#endif
+#else
   display_cat.info()
     << "loading display module: " << dlname.to_os_specific() << std::endl;
   void *handle = load_dso(get_plugin_path().get_value(), dlname);
@@ -422,8 +462,8 @@ load_named_module(std::string_view name) {
 
   // Now get the module's recommended pipe type.  This requires calling a
   // specially-named function that should have been exported from the module.
-  string symbol_name = std::string("get_pipe_type_").append(name);
-  void *dso_symbol = get_dso_symbol(handle, symbol_name);
+  dso_symbol = get_dso_symbol(handle, symbol_name);
+#endif
   if (display_cat.is_debug()) {
     display_cat.debug()
       << "symbol of " << symbol_name << " = " << dso_symbol << "\n";
@@ -468,10 +508,12 @@ load_named_module(std::string_view name) {
       << "\n";
   }
 
+#if !defined(LINK_ALL_STATIC)
   LoadedModule &module = _loaded_modules[std::string(name)];
   module._module_name = name;
   module._module_handle = handle;
   module._default_pipe_type = pipe_type;
+#endif
 
   return pipe_type;
 }

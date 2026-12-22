@@ -63,8 +63,8 @@ PUBLISHED:
   static TextPropertiesManager *get_global_ptr();
 
 public:
-  const TextProperties *get_properties_ptr(std::string_view name);
-  const TextGraphic *get_graphic_ptr(std::string_view name);
+  NULLABLE const TextProperties *get_properties_ptr(std::string_view name);
+  NULLABLE const TextGraphic *get_graphic_ptr(std::string_view name);
 
 private:
   typedef pmap<std::string, TextProperties, std::less<>> Properties;

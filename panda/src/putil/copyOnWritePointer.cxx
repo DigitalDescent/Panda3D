@@ -14,6 +14,8 @@
 #include "copyOnWritePointer.h"
 #include "config_putil.h"
 #include "config_pipeline.h"
+#include "thread.h"
+#include "epochHolder.h"
 
 #ifdef COW_THREADED
 /**
@@ -65,6 +67,11 @@ get_write_pointer() {
   }
 
   Thread *current_thread = Thread::get_current_thread();
+
+  // Defer EBR reclamation (which make_cow_copy() can trigger) until after
+  // _lock_mutex is released, or it could re-enter this lock and self-deadlock.
+  // Declared before the lock so it outlives every MutexHolder below.
+  EpochHolder reclaim_deferral(current_thread);
 
   _cow_object->_lock_mutex.lock();
   while (_cow_object->_lock_status == CopyOnWriteObject::LS_locked_write &&

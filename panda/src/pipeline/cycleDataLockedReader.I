@@ -25,7 +25,8 @@ INLINE CycleDataLockedReader<CycleDataType>::
 CycleDataLockedReader(const PipelineCycler<CycleDataType> &cycler,
                       Thread *current_thread) :
   _cycler(&cycler),
-  _current_thread(current_thread)
+  _current_thread(current_thread),
+  _epoch(current_thread)
 {
   _pointer = _cycler->read(_current_thread);
   nassertv(_pointer != nullptr);
@@ -39,7 +40,8 @@ INLINE CycleDataLockedReader<CycleDataType>::
 CycleDataLockedReader(const CycleDataLockedReader<CycleDataType> &copy) :
   _cycler(copy._cycler),
   _current_thread(copy._current_thread),
-  _pointer(copy._pointer)
+  _pointer(copy._pointer),
+  _epoch(copy._current_thread)
 {
   nassertv(_pointer != nullptr);
   _cycler->increment_read(_pointer);
@@ -53,7 +55,8 @@ INLINE CycleDataLockedReader<CycleDataType>::
 CycleDataLockedReader(CycleDataLockedReader<CycleDataType> &&from) noexcept :
   _cycler(from._cycler),
   _current_thread(from._current_thread),
-  _pointer(from._pointer)
+  _pointer(from._pointer),
+  _epoch(from._current_thread)
 {
   from._pointer = nullptr;
 }

@@ -70,7 +70,7 @@ PUBLISHED:
   INLINE int calc_width(std::string_view text);
   int calc_width(std::wstring_view text);
 
-  PNMTextGlyph *get_glyph(int character);
+  NULLABLE PNMTextGlyph *get_glyph(int character);
 
 private:
   void initialize();

@@ -57,6 +57,33 @@ ConfigVariableInt thread_stack_size
           "created for each newly-created thread.  Not all thread "
           "implementations respect this value."));
 
+ConfigVariableBool pipeline_always_cow
+("pipeline-always-cow", false,
+ PRC_DESC("Set this true to disable the per-stage in-place fast path in the "
+          "threaded pipeline cycler, forcing every CycleData write to "
+          "copy-on-write.  This makes any two threads safe to mutate the same "
+          "cycler/stage at the cost of a per-write allocation, and is used to "
+          "exercise and benchmark the COW path.  Default false (the fast path "
+          "mutates in place when it is provably safe)."));
+
+ConfigVariableBool pipeline_upstream_propagate
+("pipeline-upstream-propagate", true,
+ PRC_DESC("Whether CycleDataWriter's write_upstream() variants actually reach "
+          "the upstream pipeline stages.  Set false to make them behave like a "
+          "plain write, in which case data computed downstream -- during cull, "
+          "say -- is discarded by the next Pipeline::cycle(), which copies "
+          "stage i-1 over stage i.  Provided mainly to A/B the behaviour."));
+
+ConfigVariableInt pipeline_frame_reclaim_limit
+("pipeline-frame-reclaim-limit", 262144,
+ PRC_DESC("The most retired CycleData the end of Pipeline::cycle() frees while "
+          "its caller is still inside a critical section, as render_frame() "
+          "always is.  While that drain runs no other thread can free "
+          "anything, so it is kept short; the rest is freed when the caller "
+          "leaves its outermost critical section.  The default is well above "
+          "what an animated scene retires in a frame, so the drain normally "
+          "finishes in place, while the render threads are idle."));
+
 /**
  * Initializes the library.  This must be called at least once before any of
  * the functions or classes in this library can be used.  Normally it will be

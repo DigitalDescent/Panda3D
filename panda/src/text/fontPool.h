@@ -35,7 +35,7 @@ PUBLISHED:
 
   INLINE static bool has_font(std::string_view filename);
   INLINE static bool verify_font(std::string_view filename);
-  BLOCKING INLINE static TextFont *load_font(std::string_view filename);
+  NULLABLE BLOCKING INLINE static TextFont *load_font(std::string_view filename);
   INLINE static void add_font(std::string_view filename, TextFont *font);
   INLINE static void release_font(std::string_view filename);
   INLINE static void release_all_fonts();
@@ -49,7 +49,7 @@ private:
   INLINE FontPool();
 
   bool ns_has_font(std::string_view str);
-  TextFont *ns_load_font(std::string_view str);
+  NULLABLE TextFont *ns_load_font(std::string_view str);
   void ns_add_font(std::string_view str, TextFont *font);
   void ns_release_font(std::string_view str);
   void ns_release_all_fonts();

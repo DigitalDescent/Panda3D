@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CS8981</NoWarn>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PackageId>Panda3D.Interop</PackageId>
+    <Version>1.11.0</Version>
+    <Authors>Panda3D</Authors>
+    <Description>C# bindings for the Panda3D game engine.</Description>
+    <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/panda3d/panda3d</PackageProjectUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!-- Compile-only: this builds ONE variant assembly from the given binding sources.
+         The NuGet package (both Debug + Release variants) is produced by
+         Panda3D.Interop.Package.csproj, which bundles the assemblies this emits. -->
+    <IsPackable>false</IsPackable>
+
+    <!--
+      Override to point at a specific config's generated sources:
+        dotnet build -p:GeneratedSourcesDir=/path/to/build/csharp
+      Local default points to cmake-build-debug layout.
+    -->
+    <GeneratedSourcesDir Condition="'$(GeneratedSourcesDir)' == ''">../cmake-build-debug/csharp</GeneratedSourcesDir>
+
+    <!--
+      Set from CI: -p:InterrogateCoreVersion=1.0.*
+      Derived from the major.minor of the Interrogate.Core the bindings were
+      generated against, so consumers get compatible runtime base classes.
+      Defaults to * for local dev (project-reference path takes precedence anyway).
+    -->
+    <InterrogateCoreVersion Condition="'$(InterrogateCoreVersion)' == ''">*</InterrogateCoreVersion>
+  </PropertyGroup>
+
+  <!--
+    Interrogate.Core reference:
+      • Local dev   — ProjectReference if the interrogate repo is a sibling (../../interrogate/)
+      • CI / NuGet  — PackageReference pinned to the major.minor built against
+  -->
+  <ItemGroup Condition="Exists('../../interrogate/csharp/Interrogate.Core/Interrogate.Core.csproj')">
+    <ProjectReference Include="../../interrogate/csharp/Interrogate.Core/Interrogate.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="!Exists('../../interrogate/csharp/Interrogate.Core/Interrogate.Core.csproj')">
+    <PackageReference Include="Interrogate.Core" Version="$(InterrogateCoreVersion)" />
+  </ItemGroup>
+
+  <!-- Generated C# sources (platform-independent, produced by interrogate_csharp) -->
+  <ItemGroup>
+    <Compile Include="$(GeneratedSourcesDir)/**/*.cs" LinkBase="Generated" />
+    <!-- Panda3D.Tools.Tasks is a separate MSBuild-task assembly nested in this dir;
+         the SDK default glob would otherwise pull its sources into the bindings. -->
+    <Compile Remove="Panda3D.Tools.Tasks/**/*.cs" />
+  </ItemGroup>
+
+  <Import Project="Panda3D.targets" />
+</Project>

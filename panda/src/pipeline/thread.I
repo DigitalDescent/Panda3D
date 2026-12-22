@@ -11,6 +11,8 @@
  * @date 2002-08-08
  */
 
+#include "epochManager.h"
+
 /**
  * Returns the sync name of the thread.  This name collects threads into "sync
  * groups", which are expected to run synchronously.  This is mainly used for
@@ -91,28 +93,9 @@ get_main_thread() {
 }
 
 /**
- * Returns a pointer to the "external" Thread object--this is a special Thread
- * object that corresponds to any thread spawned outside of Panda's threading
- * interface.  Note that multiple different threads may share this same
- * pointer.
- */
-INLINE Thread *Thread::
-get_external_thread() {
-  if (_external_thread == nullptr) {
-    init_external_thread();
-  }
-  return _external_thread;
-}
-
-/**
  * Returns a pointer to the currently-executing Thread object.  If this is
  * called from the main thread, this will return the same value as
  * get_main_thread().
- *
- * This will always return some valid Thread pointer.  It will never return
- * NULL, even if the current thread was spawned outside of Panda's threading
- * system, although all non-Panda threads will return the exact same Thread
- * pointer.
  */
 INLINE Thread *Thread::
 get_current_thread() {
@@ -120,11 +103,7 @@ get_current_thread() {
 #ifndef HAVE_THREADS
   return get_main_thread();
 #else  // HAVE_THREADS
-  Thread *thread = ThreadImpl::get_current_thread();
-  if (thread == nullptr) {
-    return Thread::get_external_thread();
-  }
-  return thread;
+  return ThreadImpl::get_current_thread();
 #endif  // HAVE_THREADS
 }
 
@@ -191,6 +170,9 @@ is_simple_threads() {
 INLINE void Thread::
 sleep(double seconds) {
   TAU_PROFILE("void Thread::sleep(double)", " ", TAU_USER);
+#ifdef THREADED_PIPELINE
+  EpochManager::consider_reclaim(get_current_thread()->epoch_participant());
+#endif
 #ifdef DO_PSTATS
   _sleep_func(seconds);
 #else
@@ -204,6 +186,9 @@ sleep(double seconds) {
 INLINE void Thread::
 force_yield() {
   TAU_PROFILE("void Thread::yield()", " ", TAU_USER);
+#ifdef THREADED_PIPELINE
+  EpochManager::consider_reclaim(get_current_thread()->epoch_participant());
+#endif
 #ifdef DO_PSTATS
   _yield_func();
 #else
@@ -219,6 +204,9 @@ force_yield() {
 INLINE void Thread::
 consider_yield() {
   TAU_PROFILE("void Thread::consider_yield()", " ", TAU_USER);
+#ifdef THREADED_PIPELINE
+  EpochManager::consider_reclaim(get_current_thread()->epoch_participant());
+#endif
   ThreadImpl::consider_yield();
 }
 
@@ -361,4 +349,69 @@ INLINE std::ostream &
 operator << (std::ostream &out, const Thread &thread) {
   thread.output(out);
   return out;
+}
+
+#ifdef THREADED_PIPELINE
+
+ALWAYS_INLINE EpochParticipant &Thread::
+epoch_participant() {
+  return _epoch_participant;
+}
+
+ALWAYS_INLINE void Thread::
+epoch_enter() {
+  EpochManager::enter(epoch_participant());
+}
+
+ALWAYS_INLINE void Thread::
+epoch_leave() {
+  EpochManager::leave(epoch_participant());
+}
+
+ALWAYS_INLINE void Thread::
+epoch_enter(Thread *t) {
+  EpochManager::enter(t->epoch_participant());
+}
+
+ALWAYS_INLINE void Thread::
+epoch_leave(Thread *t) {
+  EpochManager::leave(t->epoch_participant());
+}
+
+ALWAYS_INLINE void Thread::
+assert_in_epoch(Thread *t, unsigned int own_depth) {
+#ifndef NDEBUG
+  // A destructor run by EBR reclamation may open a writer (e.g. ~PandaNode);
+  // that write is on an object no reader can still observe and is safe unframed.
+  if (EpochManager::is_reclaiming()) {
+    return;
+  }
+  EpochParticipant &p = t->epoch_participant();
+  if (!p.online && p.depth <= own_depth) {
+    nassert_raise("CycleData writer opened on a thread with no epoch coverage "
+                  "(wrap the work in a frame/task or an EpochHolder)");
+  }
+#endif
+}
+
+#endif  // THREADED_PIPELINE
+
+/**
+ *
+ */
+INLINE void Thread::
+begin_epoch() {
+#ifdef THREADED_PIPELINE
+  get_current_thread()->epoch_enter();
+#endif
+}
+
+/**
+ *
+ */
+INLINE void Thread::
+end_epoch() {
+#ifdef THREADED_PIPELINE
+  get_current_thread()->epoch_leave();
+#endif
 }

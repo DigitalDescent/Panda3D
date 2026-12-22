@@ -20,6 +20,19 @@ composite_sources(p3pandatoolbase P3PANDATOOLBASE_SOURCES)
 add_library(p3pandatoolbase STATIC ${P3PANDATOOLBASE_HEADERS} ${P3PANDATOOLBASE_SOURCES})
 target_link_libraries(p3pandatoolbase panda)
 
+# Windows doesn't have weak linking so we must link here.
+if(NOT BUILD_SHARED_LIBS AND MSVC)
+  if(HAVE_GL)
+    target_link_libraries(p3pandatoolbase pandagl)
+  endif()
+  if(HAVE_DX9)
+    target_link_libraries(p3pandatoolbase pandadx9)
+  endif()
+  if(HAVE_TINYDISPLAY)
+    target_link_libraries(p3pandatoolbase p3tinydisplay)
+  endif()
+endif()
+
 # ptloader - a module - may need to link in libraries in this package, so:
 if(MODULE_TYPE STREQUAL "MODULE")
   set_target_properties(p3pandatoolbase PROPERTIES

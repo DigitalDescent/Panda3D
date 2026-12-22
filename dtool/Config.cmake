@@ -221,11 +221,40 @@ mark_as_advanced(DEFAULT_PRC_DIR PRC_DIR_ENVVARS PRC_PATH_ENVVARS
 # The following options relate to interrogate, the tool that is
 # used to generate bindings for non-C++ languages.
 
+# Declare C# option first so we can suppress Python before its dependent
+# option evaluates its condition.
+option(INTERROGATE_CSHARP_INTERFACE
+  "Generate C# P/Invoke bindings. Mutually exclusive with INTERROGATE_PYTHON_INTERFACE." OFF)
+
+if(INTERROGATE_CSHARP_INTERFACE)
+  set(HAVE_CSHARP ON)
+  # C# and Python bindings are mutually exclusive.  Force HAVE_PYTHON off so
+  # that cmake_dependent_option(INTERROGATE_PYTHON_INTERFACE ...) below
+  # evaluates to OFF automatically.
+  if(HAVE_PYTHON)
+    message(STATUS
+      "INTERROGATE_CSHARP_INTERFACE is ON — forcing HAVE_PYTHON to OFF. "
+      "C# and Python bindings are mutually exclusive.")
+    set(HAVE_PYTHON OFF)
+  endif()
+else()
+  set(HAVE_CSHARP OFF)
+endif()
+
 cmake_dependent_option(INTERROGATE_PYTHON_INTERFACE
   "Do you want to generate a Python-callable interrogate interface?
 This is only necessary if you plan to make calls into Panda from a
 program written in Python.  This is done only if HAVE_PYTHON is also
 true." ON "HAVE_PYTHON" OFF)
+
+# Safety guard: catch any configuration where both ended up enabled
+# (e.g. if INTERROGATE_PYTHON_INTERFACE was forced on by the user explicitly).
+if(INTERROGATE_CSHARP_INTERFACE AND INTERROGATE_PYTHON_INTERFACE)
+  message(FATAL_ERROR
+    "INTERROGATE_CSHARP_INTERFACE and INTERROGATE_PYTHON_INTERFACE cannot "
+    "both be enabled at the same time.  C# and Python bindings are mutually "
+    "exclusive — disable one before enabling the other.")
+endif()
 
 option(INTERROGATE_C_INTERFACE
   "Do you want to generate a C-callable interrogate interface?  This
@@ -243,15 +272,16 @@ option(INTERROGATE_VERBOSE
   "Set this if you would like interrogate to generate advanced
 debugging information." OFF)
 
-# This is a dependent option so that it is re-evaluated when the interfaces
-# are toggled later on (eg. when Python is enabled on a reconfiguration),
-# rather than permanently latching the default from the first configure.
+set(CSHARP_OUTPUT_DIR "${PROJECT_BINARY_DIR}/csharp" CACHE PATH
+  "Output directory for generated C# binding files.")
+
+# Re-evaluate this when any binding interface is toggled.
 cmake_dependent_option(BUILD_INTERROGATE
   "Do you want to build interrogate from source?  This is necessary
 if you wish to build Python or other bindings around Panda3D's C++
 interface.  Set this to false if you already have a compatible
 version of interrogate installed." ON
-  "INTERROGATE_PYTHON_INTERFACE OR INTERROGATE_C_INTERFACE" OFF)
+  "INTERROGATE_PYTHON_INTERFACE OR INTERROGATE_C_INTERFACE OR INTERROGATE_CSHARP_INTERFACE" OFF)
 
 mark_as_advanced(INTERROGATE_OPTIONS)
 
@@ -260,21 +290,52 @@ if(BUILD_INTERROGATE)
 
   set(_interrogate_dir "${PROJECT_BINARY_DIR}/interrogate")
 
+  set(_interrogate_byproducts
+    "${_interrogate_dir}/bin/interrogate${CMAKE_EXECUTABLE_SUFFIX}"
+    "${_interrogate_dir}/bin/interrogate_module${CMAKE_EXECUTABLE_SUFFIX}"
+  )
+  if(INTERROGATE_CSHARP_INTERFACE)
+    list(APPEND _interrogate_byproducts "${_interrogate_dir}/bin/interrogate_csharp${CMAKE_EXECUTABLE_SUFFIX}")
+  endif()
+
+  # Forward the parent's macOS arch/SDK/build type; ExternalProject doesn't inherit the cache.
+  set(_interrogate_cmake_args
+    -DHAVE_PYTHON=OFF
+    -DBUILD_SHARED_LIBS=OFF
+    -DCMAKE_INSTALL_PREFIX:PATH=<INSTALL_DIR>
+  )
+  if(CMAKE_OSX_ARCHITECTURES)
+    list(APPEND _interrogate_cmake_args "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
+  endif()
+  if(CMAKE_OSX_DEPLOYMENT_TARGET)
+    list(APPEND _interrogate_cmake_args "-DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+  endif()
+  if(CMAKE_OSX_SYSROOT)
+    list(APPEND _interrogate_cmake_args "-DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}")
+  endif()
+  if(CMAKE_BUILD_TYPE)
+    list(APPEND _interrogate_cmake_args "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}")
+  endif()
+
+  if(INTERROGATE_CSHARP_INTERFACE)
+    set(_interrogate_repository https://github.com/DigitalDescent/interrogate.git)
+    set(_interrogate_revision 804bb4dccc94d162c88c636c5bcefe59beab5c5c)
+  else()
+    set(_interrogate_repository https://github.com/panda3d/interrogate.git)
+    set(_interrogate_revision fffe987e1bfaedcf4f6207c887a529ce1954a056)
+  endif()
+
   ExternalProject_Add(
     panda3d-interrogate
 
-    GIT_REPOSITORY https://github.com/panda3d/interrogate.git
-    GIT_TAG fffe987e1bfaedcf4f6207c887a529ce1954a056
+    GIT_REPOSITORY ${_interrogate_repository}
+    GIT_TAG ${_interrogate_revision}
 
     PREFIX ${_interrogate_dir}
-    CMAKE_ARGS
-      -DHAVE_PYTHON=OFF
-      -DBUILD_SHARED_LIBS=OFF
-      -DCMAKE_INSTALL_PREFIX:PATH=<INSTALL_DIR>
+    CMAKE_ARGS ${_interrogate_cmake_args}
 
     EXCLUDE_FROM_ALL ON
-    BUILD_BYPRODUCTS "${_interrogate_dir}/bin/interrogate${CMAKE_EXECUTABLE_SUFFIX}"
-                     "${_interrogate_dir}/bin/interrogate_module${CMAKE_EXECUTABLE_SUFFIX}"
+    BUILD_BYPRODUCTS ${_interrogate_byproducts}
   )
 
   add_executable(interrogate IMPORTED GLOBAL)
@@ -287,6 +348,12 @@ if(BUILD_INTERROGATE)
   set_target_properties(interrogate_module PROPERTIES
     IMPORTED_LOCATION "${_interrogate_dir}/bin/interrogate_module${CMAKE_EXECUTABLE_SUFFIX}")
 
+  if(INTERROGATE_CSHARP_INTERFACE)
+    add_executable(interrogate_csharp IMPORTED GLOBAL)
+    add_dependencies(interrogate_csharp panda3d-interrogate)
+    set_target_properties(interrogate_csharp PROPERTIES IMPORTED_LOCATION "${_interrogate_dir}/bin/interrogate_csharp${CMAKE_EXECUTABLE_SUFFIX}")
+  endif()
+
 else()
   find_program(INTERROGATE_EXECUTABLE interrogate)
   find_program(INTERROGATE_MODULE_EXECUTABLE interrogate_module)
@@ -296,7 +363,7 @@ else()
     set_target_properties(interrogate PROPERTIES
       IMPORTED_LOCATION "${INTERROGATE_EXECUTABLE}")
 
-  elseif(INTERROGATE_PYTHON_INTERFACE OR INTERROGATE_C_INTERFACE)
+  elseif(INTERROGATE_PYTHON_INTERFACE OR INTERROGATE_C_INTERFACE OR INTERROGATE_CSHARP_INTERFACE)
     message(FATAL_ERROR
       "Requested interrogate bindings, but interrogate not found.  Set "
       "BUILD_INTERROGATE to build interrogate from source, or set "
@@ -310,9 +377,30 @@ else()
 
   elseif(INTERROGATE_PYTHON_INTERFACE)
     message(FATAL_ERROR
-      "Requested interrogate bindings, but interrogate not found.  Set "
+      "Requested interrogate bindings, but interrogate_module not found.  Set "
       "BUILD_INTERROGATE to build interrogate from source, or set "
       "INTERROGATE_MODULE_EXECUTABLE to the location of this tool.")
+  endif()
+
+  if(INTERROGATE_CSHARP_INTERFACE)
+    # Look for interrogate_csharp next to the interrogate executable
+    if(INTERROGATE_EXECUTABLE)
+      get_filename_component(_igate_dir "${INTERROGATE_EXECUTABLE}" DIRECTORY)
+      find_program(INTERROGATE_CSHARP_EXECUTABLE interrogate_csharp
+        HINTS "${_igate_dir}" NO_DEFAULT_PATH)
+    endif()
+    find_program(INTERROGATE_CSHARP_EXECUTABLE interrogate_csharp)
+
+    add_executable(interrogate_csharp IMPORTED GLOBAL)
+    if(INTERROGATE_CSHARP_EXECUTABLE)
+      set_target_properties(interrogate_csharp PROPERTIES
+        IMPORTED_LOCATION "${INTERROGATE_CSHARP_EXECUTABLE}")
+    else()
+      message(FATAL_ERROR
+        "Requested C# interrogate bindings, but interrogate_csharp not found.  "
+        "Set BUILD_INTERROGATE to build from source, or set "
+        "INTERROGATE_CSHARP_EXECUTABLE to the location of this tool.")
+    endif()
   endif()
 
 endif()
@@ -361,13 +449,27 @@ mark_as_advanced(SIMULATE_NETWORK_DELAY DO_MEMORY_USAGE DO_DCAST)
 
 find_package(MIMALLOC QUIET)
 
+# Prefer the static library on Windows, which is what it ships.  Elsewhere fall
+# back to the shared one: several distributions install libmimalloc.a as an
+# override shim with the implementation only in the .so, so linking the archive
+# leaves mi_malloc/mi_free undefined in libp3dtool.
+if(TARGET mimalloc-static AND NOT TARGET mimalloc)
+  set(_mimalloc_target mimalloc-static)
+elseif(TARGET mimalloc-static AND WIN32)
+  set(_mimalloc_target mimalloc-static)
+elseif(TARGET mimalloc)
+  set(_mimalloc_target mimalloc)
+else()
+  set(_mimalloc_target mimalloc-static)
+endif()
+
 package_option(MIMALLOC
   "The mimalloc allocator.  See also USE_MEMORY_MIMALLOC, which
 you will need to use to activate it by default.  If you do not set
 USE_MEMORY_MIMALLOC, Panda will decide whether to use it."
-  IMPORTED_AS mimalloc-static)
+  IMPORTED_AS ${_mimalloc_target})
 
-if (WIN32 AND HAVE_MIMALLOC)
+if (HAVE_MIMALLOC)
   set(_prefer_mimalloc ON)
 else()
   set(_prefer_mimalloc OFF)
@@ -375,9 +477,14 @@ endif()
 
 option(USE_MEMORY_MIMALLOC
   "This is an optional memory allocator with good multi-threading
-support.  It is recommended on Windows, where it gives much better
-performance than the built-in malloc.  However, it does not appear
-to be significantly faster on glibc-based systems." ${_prefer_mimalloc})
+support.  It is recommended wherever it is available.
+
+Note that the alternative is usually not the system malloc: when 16-byte
+alignment is required, which LINMATH_ALIGN asks for and is on by default
+for SSE2, dtoolbase.h falls through to dlmalloc.  dlmalloc has a single
+global arena and serializes every allocation in the process, so it
+collapses once more than one thread allocates -- which is what a threaded
+render pipeline does." ${_prefer_mimalloc})
 
 option(USE_MEMORY_DLMALLOC
   "This is an optional alternative memory-allocation scheme

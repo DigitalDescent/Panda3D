@@ -41,11 +41,11 @@ PUBLISHED:
   MAKE_SEQ_PROPERTY(pipe_types, get_num_pipe_types, get_pipe_type);
   void print_pipe_types() const;
 
-  PT(GraphicsPipe) make_pipe(std::string_view type_name,
+  NULLABLE PT(GraphicsPipe) make_pipe(std::string_view type_name,
                              std::string_view module_name = std::string_view());
-  PT(GraphicsPipe) make_pipe(TypeHandle type);
-  PT(GraphicsPipe) make_module_pipe(std::string_view module_name);
-  PT(GraphicsPipe) make_default_pipe();
+  NULLABLE PT(GraphicsPipe) make_pipe(TypeHandle type);
+  NULLABLE PT(GraphicsPipe) make_module_pipe(std::string_view module_name);
+  NULLABLE PT(GraphicsPipe) make_default_pipe();
 
   INLINE int get_num_aux_modules() const;
   void load_aux_modules();

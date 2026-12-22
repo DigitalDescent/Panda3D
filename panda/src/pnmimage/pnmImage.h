@@ -58,9 +58,9 @@ class PNMFileType;
 class EXPCL_PANDA_PNMIMAGE PNMImage : public PNMImageHeader {
 PUBLISHED:
   INLINE PNMImage();
-  explicit PNMImage(const Filename &filename, PNMFileType *type = nullptr);
+  explicit PNMImage(const Filename &filename, NULLABLE PNMFileType *type = nullptr);
   INLINE explicit PNMImage(int x_size, int y_size, int num_channels = 3,
-                           xelval maxval = 255, PNMFileType *type = nullptr,
+                           xelval maxval = 255, NULLABLE PNMFileType *type = nullptr,
                            ColorSpace color_space = CS_linear);
   INLINE PNMImage(const PNMImage &copy);
   INLINE void operator = (const PNMImage &copy);
@@ -77,7 +77,7 @@ PUBLISHED:
 
   void clear();
   void clear(int x_size, int y_size, int num_channels = 3,
-             xelval maxval = 255, PNMFileType *type = nullptr,
+             xelval maxval = 255, NULLABLE PNMFileType *type = nullptr,
              ColorSpace color_space = CS_linear);
 
   void copy_from(const PNMImage &copy);
@@ -102,16 +102,16 @@ PUBLISHED:
   INLINE int get_read_y_size() const;
   INLINE ColorSpace get_color_space() const;
 
-  BLOCKING bool read(const Filename &filename, PNMFileType *type = nullptr,
+  BLOCKING bool read(const Filename &filename, NULLABLE PNMFileType *type = nullptr,
                      bool report_unknown_type = true);
   BLOCKING bool read(std::istream &data, std::string_view filename = std::string_view(),
-                     PNMFileType *type = nullptr,
+                     NULLABLE PNMFileType *type = nullptr,
                      bool report_unknown_type = true);
   BLOCKING bool read(PNMReader *reader);
 
-  BLOCKING bool write(const Filename &filename, PNMFileType *type = nullptr) const;
+  BLOCKING bool write(const Filename &filename, NULLABLE PNMFileType *type = nullptr) const;
   BLOCKING bool write(std::ostream &data, std::string_view filename = std::string_view(),
-                      PNMFileType *type = nullptr) const;
+                      NULLABLE PNMFileType *type = nullptr) const;
   BLOCKING bool write(PNMWriter *writer) const;
 
   INLINE bool is_valid() const;
@@ -318,6 +318,13 @@ PUBLISHED:
 
   INLINE Row operator [] (int y);
   INLINE CRow operator [] (int y) const;
+
+PUBLISHED:
+  // Raw base address (as an integer) of the contiguous pixel / alpha arrays, so
+  // C# can take a zero-copy span over all pixels at once instead of per-pixel
+  // get_xel_val round-trips.  Only valid until the image is resized.
+  CSHARP_EXTENSION(uint64_t get_array_pointer());
+  CSHARP_EXTENSION(uint64_t get_alpha_array_pointer());
 
 public:
   // Know what you are doing if you access the underlying data arrays

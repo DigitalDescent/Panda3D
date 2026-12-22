@@ -32,6 +32,11 @@ protected:
 public:
   ~LoaderFileTypeRegistry();
 
+#ifdef HAVE_CSHARP
+PUBLISHED:
+#else
+public:
+#endif
   void register_type(LoaderFileType *type);
   void register_deferred_type(std::string_view extension, std::string library);
 
@@ -44,10 +49,10 @@ PUBLISHED:
   PY_EXTENSION(void unregister_type(PyObject *type));
 
   int get_num_types() const;
-  LoaderFileType *get_type(int n) const;
+  NULLABLE LoaderFileType *get_type(int n) const;
   MAKE_SEQ(get_types, get_num_types, get_type);
   MAKE_SEQ_PROPERTY(types, get_num_types, get_type);
-  LoaderFileType *get_type_from_extension(std::string_view extension);
+  NULLABLE LoaderFileType *get_type_from_extension(std::string_view extension);
 
   void write(std::ostream &out, int indent_level = 0) const;
 

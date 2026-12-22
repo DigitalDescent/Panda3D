@@ -13,6 +13,7 @@
 
 #include "asyncTaskChain.h"
 #include "asyncTaskManager.h"
+#include "epochHolder.h"
 #include "event.h"
 #include "mutexHolder.h"
 #include "indent.h"
@@ -1475,7 +1476,10 @@ thread_main() {
 
       PStatTimer timer(_task_pcollector);
       _chain->_num_busy_threads++;
-      _chain->service_one_task(this);
+      {
+        EpochHolder epoch(this);
+        _chain->service_one_task(this);
+      }
       _chain->_num_busy_threads--;
       _chain->_cvar.notify_all();
 

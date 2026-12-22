@@ -331,7 +331,7 @@ PUBLISHED:
   INLINE int get_fancy_bits(Thread *current_thread = Thread::get_current_thread()) const;
 
 PUBLISHED:
-  static PT(PandaNode) decode_from_bam_stream(vector_uchar data, BamReader *reader = nullptr);
+  static PT(PandaNode) decode_from_bam_stream(vector_uchar data, NULLABLE BamReader *reader = nullptr);
 
 protected:
   class BoundsData;
@@ -405,6 +405,7 @@ private:
   class CData;
 
   INLINE int do_find_parent(PandaNode *node, const CData *cdata) const;
+  void do_remove_all_children(Thread *current_thread);
   bool stage_remove_child(PandaNode *child_node, int pipeline_stage,
                           Thread *current_thread);
   bool stage_replace_child(PandaNode *orig_child, PandaNode *new_child,
@@ -579,9 +580,9 @@ private:
     // This section contains the lightweight parts of the node that are likely
     // to change fairly often: transform and state.
 
-    NCPT(RenderState) _state;
-    NCPT(TransformState) _transform;
-    NCPT(TransformState) _prev_transform;
+    CPT(RenderState) _state;
+    CPT(TransformState) _transform;
+    CPT(TransformState) _prev_transform;
 
   public:
     // This section contains the heavierweight parts of the node that are less

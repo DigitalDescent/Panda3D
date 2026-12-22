@@ -89,6 +89,7 @@ if(THIRDPARTY_DIRECTORY)
     Assimp
     Bullet
     Cg
+    Detour
     Eigen3
     FCollada
     FFMPEG
@@ -105,6 +106,7 @@ if(THIRDPARTY_DIRECTORY)
     OpenSSL
     OpusFile
     PNG
+    Recast
     SWResample
     SWScale
     Tiff
@@ -133,6 +135,8 @@ if(THIRDPARTY_DIRECTORY)
       set(_package "ffmpeg") # These are also part of FFmpeg
     elseif(_package STREQUAL "vorbisfile")
       set(_package "vorbis")
+    elseif(_package STREQUAL "detour")
+      set(_package "recast")
     endif()
 
     # Set search path
@@ -463,7 +467,19 @@ set(_PREV_WANT_PYTHON_VERSION "${WANT_PYTHON_VERSION}" CACHE INTERNAL "Internal.
 #
 
 # OpenSSL
-find_package(OpenSSL COMPONENTS SSL Crypto QUIET)
+# Force MODULE mode so cmake uses FindOpenSSL.cmake and respects OpenSSL_ROOT
+# via CMP0074.  Without MODULE, cmake tries config mode first and can find a
+# system OpenSSLConfig.cmake (e.g. Homebrew on macOS arm64) before ever
+# looking in the thirdparty directory — which then produces a wrong-arch lib.
+find_package(OpenSSL MODULE COMPONENTS SSL Crypto QUIET)
+
+# OpenSSL's cmake config (and CMake's own FindOpenSSL) do not declare the
+# Windows system library deps needed when linking against static libcrypto.lib.
+# Inject them here so every consumer of OpenSSL::Crypto gets them automatically.
+if(WIN32 AND TARGET OpenSSL::Crypto)
+  set_property(TARGET OpenSSL::Crypto APPEND PROPERTY
+    INTERFACE_LINK_LIBRARIES ws2_32 crypt32)
+endif()
 
 package_option(OpenSSL
   DEFAULT ON
@@ -927,3 +943,26 @@ package_option(VRPN
   are building Panda3D for a fixed VRPN-based VR installation.")
 
 package_status(VRPN "VRPN")
+
+
+#
+# ------------ Recast navigation ------------
+#
+
+# Recast
+find_package(Recast QUIET)
+
+package_option(Recast
+        "Enable Recast Navigation support."
+        IMPORTED_AS Recast::Recast)
+
+package_status(Recast "Recast")
+
+# Detour
+find_package(Detour QUIET)
+
+package_option(Detour
+    "Enable Recast/Detour Navigation support."
+    IMPORTED_AS Detour::Detour)
+
+package_status(Detour "Detour")
