@@ -19,6 +19,13 @@
 #include "pnmImage.h"
 #include "geom.h"
 #include "pandaNode.h"
+#include "cycleData.h"
+#include "pipelineCycler.h"
+#include "cycleDataReader.h"
+#include "cycleDataWriter.h"
+#include "cycleDataLockedReader.h"
+#include "cycleDataStageReader.h"
+#include "cycleDataStageWriter.h"
 #include "texture.h"
 #include "texturePeeker.h"
 #include "configVariableBool.h"
@@ -160,6 +167,20 @@ private:
     ChunkDataEntry* storage_ptr;
   };
 
+  class CData : public CycleData {
+  public:
+    CData();
+    CData(const CData &copy);
+    virtual CycleData *make_copy() const;
+
+    size_t _current_view_index;
+    int _last_frame_count;
+  };
+  typedef CycleDataStageReader<CData> CDStageReader;
+  typedef CycleDataStageWriter<CData> CDStageWriter;
+
+  PipelineCycler<CData> _cycler;
+
   bool do_check_heightfield();
   void do_extract_heightfield();
   void do_init_data_texture();
@@ -180,8 +201,6 @@ private:
   PT(Texture) _heightfield_tex;
   PT(Geom) _chunk_geom;
   PT(Texture) _data_texture;
-  size_t _current_view_index;
-  int _last_frame_count;
   PN_stdfloat _target_triangle_width;
   bool _update_enabled;
 

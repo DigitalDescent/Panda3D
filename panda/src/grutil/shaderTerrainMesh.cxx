@@ -88,6 +88,26 @@ int check_power_of_two(size_t x)
   return ((x != 0) && ((x & (~x + 1)) == x));
 }
 
+ShaderTerrainMesh::CData::
+CData() :
+  _current_view_index(0),
+  _last_frame_count(-1)
+{
+}
+
+ShaderTerrainMesh::CData::
+CData(const CData &copy) :
+  CycleData(copy),
+  _current_view_index(copy._current_view_index),
+  _last_frame_count(copy._last_frame_count)
+{
+}
+
+CycleData *ShaderTerrainMesh::CData::
+make_copy() const {
+  return new CData(*this);
+}
+
 /**
  * @brief Constructs a new Terrain Mesh
  * @details This constructs a new terrain mesh. By default, no transform is set
@@ -96,14 +116,13 @@ int check_power_of_two(size_t x)
  */
 ShaderTerrainMesh::ShaderTerrainMesh() :
   PandaNode("ShaderTerrainMesh"),
+  _cycler(CData()),
   _size(0),
   _chunk_size(32),
   _generate_patches(false),
   _heightfield_tex(nullptr),
   _chunk_geom(nullptr),
   _data_texture(nullptr),
-  _current_view_index(0),
-  _last_frame_count(-1),
   _target_triangle_width(10.0f),
   _update_enabled(true)
 {
@@ -467,15 +486,21 @@ void ShaderTerrainMesh::add_for_draw(CullTraverser *trav, CullTraverserData &dat
 
   _basic_collector.start();
 
+  Thread *current_thread = Thread::get_current_thread();
+  int pipeline_stage = current_thread->get_pipeline_stage();
+  CDStageWriter cdata(_cycler, pipeline_stage, current_thread);
+
   // Get current frame count
   int frame_count = ClockObject::get_global_clock()->get_frame_count();
 
-  if (_last_frame_count != frame_count) {
+  if (cdata->_last_frame_count != frame_count) {
     // Frame count changed, this means we are at the beginning of a new frame.
     // In this case, update the frame count and reset the view index.
-    _last_frame_count = frame_count;
-    _current_view_index = 0;
+    cdata->_last_frame_count = frame_count;
+    cdata->_current_view_index = 0;
   }
+
+  size_t current_view_index = cdata->_current_view_index;
 
   // Get transform and render state for this render pass
   CPT(TransformState) modelview_transform = data.get_internal_transform(trav);
@@ -503,7 +528,7 @@ void ShaderTerrainMesh::add_for_draw(CullTraverser *trav, CullTraverserData &dat
   traversal_data.screen_size.set(scene->get_viewport_width(), scene->get_viewport_height());
 
   // Move write pointer so it points to the beginning of the current view
-  traversal_data.storage_ptr += _data_texture->get_x_size() * _current_view_index;
+  traversal_data.storage_ptr += _data_texture->get_x_size() * current_view_index;
 
   if (_update_enabled) {
     // Traverse recursively
@@ -533,7 +558,7 @@ void ShaderTerrainMesh::add_for_draw(CullTraverser *trav, CullTraverserData &dat
   current_shader_attrib = DCAST(ShaderAttrib, current_shader_attrib)->set_shader_input(
     ShaderInput("ShaderTerrainMesh.chunk_size", LVecBase2i(_chunk_size)));
   current_shader_attrib = DCAST(ShaderAttrib, current_shader_attrib)->set_shader_input(
-    ShaderInput("ShaderTerrainMesh.view_index", LVecBase2i(_current_view_index)));
+    ShaderInput("ShaderTerrainMesh.view_index", LVecBase2i(current_view_index)));
   current_shader_attrib = DCAST(ShaderAttrib, current_shader_attrib)->set_shader_input(
     ShaderInput("ShaderTerrainMesh.data_texture", _data_texture));
   current_shader_attrib = DCAST(ShaderAttrib, current_shader_attrib)->set_shader_input(
@@ -548,9 +573,9 @@ void ShaderTerrainMesh::add_for_draw(CullTraverser *trav, CullTraverserData &dat
     _chunk_geom, std::move(state), std::move(modelview_transform)), trav);
 
   // After rendering, increment the view index
-  ++_current_view_index;
+  ++cdata->_current_view_index;
 
-  if (_current_view_index > (size_t)stm_max_views) {
+  if (cdata->_current_view_index > (size_t)stm_max_views) {
     shader_terrain_cat.error() << "More views than supported! Increase the stm-max-views config variable!" << endl;
   }
 
