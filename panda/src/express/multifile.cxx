@@ -2258,7 +2258,14 @@ read_index() {
   streampos curr_pos = read->tellg() - _offset;
   _next_index = normalize_streampos(curr_pos);
   if (_next_index > curr_pos) {
-    read->ignore(_next_index - curr_pos);
+    read->seekg(_offset + _next_index);
+    if (read->fail()) {
+      express_cat.info()
+        << "Unable to seek Multifile " << _multifile_name << ".\n";
+      _read->release();
+      close();
+      return false;
+    }
   }
   _last_index = 0;
   _last_data_byte = 0;
@@ -2296,7 +2303,14 @@ read_index() {
     bytes_skipped = index_forward - normalize_streampos(curr_pos);
     _next_index = index_forward;
     if (_next_index > curr_pos) {
-      read->ignore(_next_index - curr_pos);
+      read->seekg(_offset + _next_index);
+      if (read->fail()) {
+        express_cat.info()
+          << "Unable to seek Multifile " << _multifile_name << ".\n";
+        _read->release();
+        close();
+        return false;
+      }
     }
     subfile = new Subfile;
     index_forward = subfile->read_index(*read, _next_index, this);
