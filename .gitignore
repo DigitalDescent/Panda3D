@@ -1,5 +1,7 @@
 # makepanda directories
+/artifacts/
 /built*/
+/build*/
 /thirdparty/
 /targetroot/
 /dstroot/
